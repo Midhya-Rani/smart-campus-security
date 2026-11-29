@@ -51,3 +51,4 @@ if __name__ == "__main__":
     else:
         from gui import run          # imported here so --demo works without Tk
         run(args.db)
+        # Testing GitHub connection
