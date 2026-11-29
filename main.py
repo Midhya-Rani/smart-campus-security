@@ -49,5 +49,5 @@ if __name__ == "__main__":
     if args.demo:
         demo()
     else:
-        from campus.gui import run          # imported here so --demo works without Tk
+        from gui import run          # imported here so --demo works without Tk
         run(args.db)

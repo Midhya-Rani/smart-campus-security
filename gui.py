@@ -11,13 +11,13 @@ from PIL import Image, ImageTk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from .classifier import EventClassifier
-from .database import Database
-from .detector import PersonDetector
-from .dsa import AlertManager, LinkedList
-from .graph import CampusGraph
-from .models import SEVERITY_NAMES
-from .rules import DEFAULT_RULES, Rule, RuleEngine, parse_time
+from classifier import EventClassifier
+from database import Database
+from detector import PersonDetector
+from campus.dsa import AlertManager, LinkedList
+from campus.graph import CampusGraph
+from models import SEVERITY_NAMES
+from rules import DEFAULT_RULES, Rule, RuleEngine, parse_time
 
 DETECT_EVERY = 3          # run the AI model on every Nth frame
 ALERT_COOLDOWN = 10       # seconds between repeated alerts for the same location

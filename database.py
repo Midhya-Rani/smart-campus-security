@@ -5,8 +5,8 @@ from typing import List, Optional
 
 import pandas as pd
 
-from .models import Alert
-from .rules import Rule, parse_time
+from models import Alert
+from rules import Rule, parse_time
 
 
 class Database:
