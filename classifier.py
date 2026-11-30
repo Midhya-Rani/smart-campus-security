@@ -38,6 +38,8 @@ def make_synthetic_data(n: int = 600, seed: int = 42) -> Tuple[List[list], List[
     return X, y
 
 
+
+
 class EventClassifier:
     def __init__(self):
         self.model = None
@@ -48,16 +50,40 @@ class EventClassifier:
         return SKLEARN_AVAILABLE and self.model is not None
 
     def train(self) -> float:
-        """Train on synthetic data; returns accuracy on a held-out test split."""
+        """Train on synthetic data and return test accuracy."""
         if not SKLEARN_AVAILABLE:
             return 0.0
+
         X, y = make_synthetic_data()
-        X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2, random_state=0)
-        self.model = DecisionTreeClassifier(max_depth=5, random_state=0).fit(X_tr, y_tr)
+
+        X_tr, X_te, y_tr, y_te = train_test_split(
+            X,
+            y,
+            test_size=0.2,
+            random_state=0,
+            stratify=y
+        )
+
+        self.model = DecisionTreeClassifier(
+            max_depth=5,
+            random_state=0
+        ).fit(X_tr, y_tr)
+
         self.accuracy = float(self.model.score(X_te, y_te))
         return self.accuracy
 
     def predict(self, hour: int, person_count: int, severity: int) -> str:
         if not self.available:
             return ""
-        return str(self.model.predict([[hour, person_count, severity]])[0])
+
+        if not 0 <= hour <= 23:
+            raise ValueError("Hour must be between 0 and 23.")
+
+        if not 1 <= person_count <= 6:
+            raise ValueError("Person count must be between 1 and 6.")
+
+        if not 1 <= severity <= 3:
+            raise ValueError("Severity must be between 1 and 3.")
+
+        prediction = self.model.predict([[hour, person_count, severity]])
+        return str(prediction[0])
