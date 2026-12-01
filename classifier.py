@@ -71,7 +71,7 @@ class EventClassifier:
 
         self.accuracy = float(self.model.score(X_te, y_te))
         return self.accuracy
-
+ 
     def predict(self, hour: int, person_count: int, severity: int) -> str:
         if not self.available:
             return ""
@@ -79,11 +79,20 @@ class EventClassifier:
         if not 0 <= hour <= 23:
             raise ValueError("Hour must be between 0 and 23.")
 
-        if not 1 <= person_count <= 6:
-            raise ValueError("Person count must be between 1 and 6.")
+        if person_count < 0:
+            raise ValueError("Person count cannot be negative.")
 
         if not 1 <= severity <= 3:
             raise ValueError("Severity must be between 1 and 3.")
 
-        prediction = self.model.predict([[hour, person_count, severity]])
+        # No detected persons: no event classification needed.
+        if person_count == 0:
+            return "Routine"
+
+        # Keep input within the model's training range.
+        person_count = min(person_count, 6)
+
+        prediction = self.model.predict(
+            [[hour, person_count, severity]]
+        )
         return str(prediction[0])
