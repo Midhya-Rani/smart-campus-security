@@ -1,16 +1,24 @@
-"""Tkinter desktop dashboard for the AI Smart Campus Security System (v3 - engaging edition)."""
+"""Tkinter desktop dashboard for the AI Smart Campus Security System (v4 - pro edition)."""
+import base64
 import csv
+import html
+import io
 import math
+import os
 import random
 import time as _time
 import tkinter as tk
+import webbrowser
 from collections import Counter, deque
 from datetime import datetime, date, timedelta, time as dtime
+from pathlib import Path
 from tkinter import ttk, messagebox, filedialog
 
 import cv2
 from PIL import Image, ImageTk
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from classifier import EventClassifier
@@ -21,6 +29,10 @@ from campus.graph import CampusGraph
 from models import SEVERITY_NAMES
 from rules import DEFAULT_RULES, Rule, RuleEngine, parse_time
 
+try:                                   # Windows only; other systems fall back to bell()
+    import winsound
+except ImportError:
+    winsound = None
 
 DETECT_EVERY = 3          # run the AI model on every Nth frame
 ALERT_COOLDOWN = 10       # seconds between repeated alerts for the same location
@@ -28,7 +40,7 @@ SECURITY_BASE = "Security Office"
 
 # ---------------------------------------------------------------------------
 # Themes   (fg/muted = text on bg, pfg/pmuted = text on panels/cards)
-# -----------------------------------------------------e_time----------------------
+# ---------------------------------------------------------------------------
 THEMES = {
     "Neon Night": dict(bg="#0f0a24", panel="#1b1340", fg="#f3eaff", muted="#a99bd1",
                        pfg="#f3eaff", pmuted="#a99bd1", accent="#d946ef", accent2="#22d3ee",
@@ -50,9 +62,48 @@ THEMES = {
                          header="#0d0609", edge="#55303a", high="#5c1f2a", med="#5c3a1a",
                          low="#20473a", good="#4ade80", warn="#fbbf24", bad="#fb7185",
                          onaccent="#1a0f14"),
+    "Sky Blue": dict(bg="#2f7fd8", panel="#f4f8ff", fg="#ffffff", muted="#d5e6ff",
+                     pfg="#14233b", pmuted="#5b6b82", accent="#1e40af", accent2="#f59e0b",
+                     header="#0f2f63", edge="#a9c4e8", high="#f8c9c9", med="#fde6c4",
+                     low="#cdeedb", good="#16a34a", warn="#d97706", bad="#dc2626",
+                     onaccent="#ffffff"),
+    "Midnight Blue": dict(bg="#081321", panel="#12243a", fg="#e8f3ff", muted="#91a9c4",
+                          pfg="#e8f3ff", pmuted="#91a9c4", accent="#38bdf8", accent2="#818cf8",
+                          header="#050d18", edge="#29445f", high="#512b3b", med="#51401f",
+                          low="#174638", good="#34d399", warn="#fbbf24", bad="#fb7185",
+                          onaccent="#061522"),
+    "Graphite Orange": dict(bg="#17191d", panel="#24282e", fg="#f4f4f5", muted="#a1a1aa",
+                             pfg="#f4f4f5", pmuted="#a1a1aa", accent="#f97316", accent2="#facc15",
+                             header="#101215", edge="#41464f", high="#51252a", med="#51401f",
+                             low="#1c4538", good="#4ade80", warn="#fbbf24", bad="#fb7185",
+                             onaccent="#1b120b"),
+    "Rose Quartz": dict(bg="#211820", panel="#342632", fg="#fff1f7", muted="#c5a7b8",
+                        pfg="#fff1f7", pmuted="#c5a7b8", accent="#f472b6", accent2="#c4b5fd",
+                        header="#160f16", edge="#60445a", high="#5a263c", med="#57401f",
+                        low="#214638", good="#6ee7b7", warn="#fbbf24", bad="#fb7185",
+                        onaccent="#240f1c"),
 }
 P = dict(THEMES["Neon Night"])        # live palette (mutated on theme switch)
 SEV_COLORS = {"High": "#ef4444", "Medium": "#f59e0b", "Low": "#22c55e"}
+
+# hover hints for buttons (first match on the button text wins)
+TIPS = [("live simulation", "Generate random incidents automatically"),
+        ("Import video", "Choose a CCTV video (mp4, avi, mov, mkv) to analyse"),
+        ("Start", "Start AI monitoring of the selected source"),
+        ("Pause", "Pause / resume the video  (Space)"),
+        ("Resume", "Pause / resume the video  (Space)"),
+        ("Stop", "Stop monitoring"),
+        ("Snapshot", "Save the current frame as an image"),
+        ("Record", "Record the annotated video to an MP4 file"),
+        ("Simulate detection", "Fake a detection to test rules and alerts"),
+        ("demo data", "Fill the database with realistic sample events"),
+        ("Patrol", "Plan one route that visits every pending alert"),
+        ("Mark ALL", "Mark every pending alert as reviewed"),
+        ("Clear all data", "Delete all events (security rules are kept)"),
+        ("HTML report", "Create a shareable report with charts  (Ctrl+R)"),
+        ("Export CSV", "Save the visible rows to a CSV file  (Ctrl+E)"),
+        ("Route to selected", "Plan the fastest route to the selected alert"),
+        ("Review next", "Review the highest-priority / oldest alert")]
 
 
 def _rgb(h):
@@ -64,6 +115,33 @@ def lerp(c1, c2, t):
     t = max(0.0, min(1.0, t))
     a, b = _rgb(c1), _rgb(c2)
     return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+class Tooltip:
+    """Small hover hint for any widget."""
+
+    def __init__(self, widget, text):
+        self.widget, self.text, self.tip = widget, text, None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _show(self, _e=None):
+        if self.tip is not None:
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        tk.Label(self.tip, text=self.text, bg="#111827", fg="#ffffff", font=("Segoe UI", 9),
+                 padx=8, pady=4, relief="solid", borderwidth=1).pack()
+        self.tip.geometry(f"+{x}+{y}")
+
+    def _hide(self, _e=None):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
 
 
 # ===========================================================================
@@ -83,6 +161,20 @@ class MapCanvas(tk.Canvas):
         self.bind("<Leave>", lambda _e: (self.delete("tip"), setattr(self, "_tip_node", None)))
         self.bind("<Button-1>", lambda e: self._click(e, 1))
         self.bind("<Button-3>", lambda e: self._click(e, 2))
+
+    def _sync_colors(self):
+        """Canvas background/border must follow the active theme (was fixed at start-up)."""
+        self.configure(bg=P["panel"], highlightbackground=P["edge"])
+
+    def _label(self, x, y, text, font, fill):
+        """Text with a small panel-coloured backing so lines never strike through it."""
+        t = self.create_text(x, y, text=text, font=font, fill=fill)
+        bx = self.bbox(t)
+        if bx:
+            r = self.create_rectangle(bx[0] - 2, bx[1], bx[2] + 2, bx[3],
+                                      fill=P["panel"], outline="")
+            self.tag_lower(r, t)
+        return t
 
     def _xy(self, name):
         x, y = self.graph.pos[name]
@@ -119,19 +211,22 @@ class MapCanvas(tk.Canvas):
         self.tag_raise(t, r)
 
     def draw(self, path=None, explored=(), alert_locations=()):
+        self._sync_colors()
         self.delete("all")
         path = path or []
         self.path, self.alerts = path, set(alert_locations)
         self._pts = [self._xy(n) for n in path]
         self._total = sum(math.dist(a, b) for a, b in zip(self._pts, self._pts[1:]))
         path_edges = {frozenset(e) for e in zip(path, path[1:])}
+        weight_labels = []
         for a, b in self.graph.g.edges:
             on_path = frozenset((a, b)) in path_edges
             (x1, y1), (x2, y2) = self._xy(a), self._xy(b)
             self.create_line(x1, y1, x2, y2, width=4 if on_path else 1,
                              fill="#f97316" if on_path else P["edge"])
-            self.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 7, fill=P["pmuted"],
-                             text=str(self.graph.weight(a, b)), font=("Arial", 7))
+            weight_labels.append(((x1 + x2) / 2, (y1 + y2) / 2 - 7, str(self.graph.weight(a, b))))
+        for wx, wy, wt in weight_labels:
+            self._label(wx, wy, wt, ("Segoe UI", 8), P["pmuted"])
         for name in self.graph.g.nodes:
             x, y = self._xy(name)
             if name in self.alerts:
@@ -145,7 +240,7 @@ class MapCanvas(tk.Canvas):
             self.create_oval(x - r - 3, y - r - 3, x + r + 3, y + r + 3, outline=color,
                              width=1, dash=(2, 3))
             self.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=P["pfg"])
-            self.create_text(x, y + 22, text=name, font=("Segoe UI", 9, "bold"), fill=P["pfg"])
+            self._label(x, y + 22, name, ("Segoe UI", 9, "bold"), P["pfg"])
         self.tag_raise("tip")
 
     def tick(self):
@@ -178,6 +273,7 @@ class HeatCanvas(MapCanvas):
     W, H, PAD = 340, 250, 36
 
     def draw_heat(self, counts):
+        self._sync_colors()
         self.delete("all")
         self.path, self.alerts, self._total = [], set(), 0
         mx = max(counts.values(), default=0)
@@ -195,7 +291,7 @@ class HeatCanvas(MapCanvas):
             self.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=P["pfg"])
             if c:
                 self.create_text(x, y, text=str(c), fill="#ffffff", font=("Segoe UI", 8, "bold"))
-            self.create_text(x, y + r + 9, text=name, font=("Segoe UI", 8), fill=P["pfg"])
+            self._label(x, y + r + 9, name, ("Segoe UI", 8), P["pfg"])
 
 
 # ===========================================================================
@@ -204,13 +300,18 @@ class HeatCanvas(MapCanvas):
 class App(tk.Tk):
     def __init__(self, db_path: str = "campus_security.db"):
         super().__init__()
+        self.withdraw()                                   # hidden until the splash screen is done
+        self.configure(bg=P["bg"])
         self.title("AI Smart Campus Security System")
         self.geometry("1300x840")
         self.minsize(1120, 720)
+        step, close_splash = self._splash()
 
         # --- core components -------------------------------------------
+        step(15, "Opening database...")
         self.db = Database(db_path)
         self.graph = CampusGraph()
+        step(35, "Loading security rules...")
         if not self.db.get_rules():
             for r in DEFAULT_RULES:
                 self.db.save_rule(r)
@@ -221,6 +322,7 @@ class App(tk.Tk):
             self.history.append(a)
             if a.status == "pending":
                 self.manager.add(a)
+        step(60, "Training event classifier...")
         self.classifier = EventClassifier()
         self.classifier.train()
         self.detector = None
@@ -253,6 +355,7 @@ class App(tk.Tk):
         self._hero_phase = 0
         self._stats = dict(today=0, score=100)
 
+        step(85, "Building interface...")
         self._setup_style()
         self._build_menu()
         self._build_ui()
@@ -260,7 +363,39 @@ class App(tk.Tk):
         self.refresh_all()
         self._tick()
         self._animate()
+        step(100, "Ready")
+        _time.sleep(0.25)
+        close_splash()
+        self.deiconify()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # =====================================================================
+    # Splash screen
+    # =====================================================================
+    def _splash(self):
+        """Start-up window with a progress bar. Falls back silently if it cannot be shown."""
+        try:
+            sp = tk.Toplevel(self, bg=P["bg"], highlightbackground=P["accent"], highlightthickness=2)
+            sp.overrideredirect(True)
+            w, h = 500, 300
+            sp.geometry(f"{w}x{h}+{(sp.winfo_screenwidth() - w) // 2}+{(sp.winfo_screenheight() - h) // 2}")
+            tk.Label(sp, text="🛡", font=("Segoe UI", 46), bg=P["bg"], fg=P["accent"]).pack(pady=(30, 0))
+            tk.Label(sp, text="AI Smart Campus Security", font=("Segoe UI", 19, "bold"),
+                     bg=P["bg"], fg=P["fg"]).pack()
+            msg = tk.Label(sp, text="Starting...", font=("Segoe UI", 10), bg=P["bg"], fg=P["muted"])
+            msg.pack(pady=(6, 16))
+            bar = tk.Canvas(sp, width=340, height=6, bg=P["edge"], highlightthickness=0)
+            bar.pack()
+            fill = bar.create_rectangle(0, 0, 0, 6, fill=P["accent2"], width=0)
+            sp.update()
+
+            def step(pct, text):
+                bar.coords(fill, 0, 0, 340 * pct / 100, 6)
+                msg.configure(text=text)
+                sp.update()
+            return step, sp.destroy
+        except tk.TclError:
+            return (lambda *_a: None), (lambda: None)
 
     # =====================================================================
     # Style / theming
@@ -297,8 +432,23 @@ class App(tk.Tk):
         s.map("Good.TButton", background=[("active", P["accent2"])])
         for w in ("TEntry", "TCombobox", "TSpinbox"):
             s.configure(w, fieldbackground=P["panel"], foreground=P["pfg"])
-        s.configure("TCombobox", background=P["panel"], arrowcolor=P["pfg"])
-        s.configure("TSpinbox", arrowcolor=P["pfg"], background=P["panel"])
+        s.configure("TCombobox", background=P["panel"], arrowcolor=P["pfg"],
+                    insertcolor=P["pfg"], selectbackground=P["panel"], selectforeground=P["pfg"])
+        s.configure("TSpinbox", arrowcolor=P["pfg"], background=P["panel"], insertcolor=P["pfg"],
+                    selectbackground=P["accent"], selectforeground=P["onaccent"])
+        s.configure("TEntry", insertcolor=P["pfg"],
+                    selectbackground=P["accent"], selectforeground=P["onaccent"])
+        # readonly / disabled states otherwise fall back to clam's grey -> dim text
+        s.map("TCombobox",
+              fieldbackground=[("readonly", P["panel"]), ("disabled", P["panel"])],
+              foreground=[("readonly", P["pfg"]), ("disabled", P["pmuted"])],
+              selectbackground=[("readonly", P["panel"])],
+              selectforeground=[("readonly", P["pfg"])],
+              background=[("active", P["edge"]), ("readonly", P["panel"])],
+              arrowcolor=[("disabled", P["pmuted"])])
+        for w in ("TEntry", "TSpinbox"):
+            s.map(w, fieldbackground=[("readonly", P["panel"]), ("disabled", P["panel"])],
+                  foreground=[("readonly", P["pfg"]), ("disabled", P["pmuted"])])
         s.configure("TCheckbutton", background=P["bg"], foreground=P["fg"])
         s.configure("TRadiobutton", background=P["bg"], foreground=P["fg"])
         s.configure("TLabelframe", background=P["bg"], bordercolor=P["edge"])
@@ -339,11 +489,28 @@ class App(tk.Tk):
                 w.configure(**{k: P[v] for k, v in opts.items()})
             except tk.TclError:
                 pass
+        self._retheme_popdowns()
         self._tag_trees()
         self._draw_strip()
         self._draw_gauge()
         self.refresh_all()
         self.status_var.set(f"Theme: {name}")
+
+    def _retheme_popdowns(self):
+        """Combobox drop-down lists are created once; option_add alone won't recolour them."""
+        def walk(w):
+            for c in w.winfo_children():
+                if isinstance(c, ttk.Combobox):
+                    try:
+                        pd = self.tk.call("ttk::combobox::PopdownWindow", str(c))
+                        self.tk.call(f"{pd}.f.l", "configure",
+                                     "-background", P["panel"], "-foreground", P["pfg"],
+                                     "-selectbackground", P["accent"],
+                                     "-selectforeground", P["onaccent"])
+                    except tk.TclError:
+                        pass
+                walk(c)
+        walk(self)
 
     def toggle_theme(self):
         names = list(THEMES)
@@ -378,6 +545,7 @@ class App(tk.Tk):
         f = tk.Menu(mb, tearoff=0)
         f.add_command(label="Refresh all   F5", command=self.refresh_all)
         f.add_command(label="Export history to CSV   Ctrl+E", command=self.export_csv)
+        f.add_command(label="Generate HTML report   Ctrl+R", command=self.generate_report)
         f.add_command(label="Generate demo data", command=self.generate_demo_data)
         f.add_command(label="Clear all data...", command=self.clear_all_data)
         f.add_separator()
@@ -402,8 +570,8 @@ class App(tk.Tk):
     def show_help(self):
         messagebox.showinfo("Keyboard shortcuts",
                             "F1\tthis help\nF5\trefresh everything\nF11\tfullscreen\n"
-                            "Ctrl+1..7\tswitch tabs\nCtrl+T\tnext theme\nCtrl+E\texport CSV\n"
-                            "Ctrl+F\tfocus search box\nSpace\tpause/resume video\n\n"
+                            "Ctrl+1..8\tswitch tabs\nCtrl+T\tnext theme\nCtrl+E\texport CSV\n"
+                            "Ctrl+R\tHTML report\nCtrl+F\tfocus search box\nSpace\tpause/resume video\n\n"
                             "Route tab: left-click a node = FROM, right-click = TO.")
 
     def toggle_fullscreen(self):
@@ -415,6 +583,7 @@ class App(tk.Tk):
         self.bind("<F11>", lambda _e: self.toggle_fullscreen())
         self.bind("<Control-t>", lambda _e: self.toggle_theme())
         self.bind("<Control-e>", lambda _e: self.export_csv())
+        self.bind("<Control-r>", lambda _e: self.generate_report())
         self.bind("<Control-f>", self._focus_search)
         for i, name in enumerate(self.tabs, 1):
             self.bind(f"<Control-Key-{i}>", lambda _e, n=name: self.nb.select(self.tabs[n]))
@@ -449,13 +618,35 @@ class App(tk.Tk):
         except tk.TclError:
             pass
 
+    def _alert_sound(self, severity):
+        """Different system sound for high vs. normal alerts (Windows); bell() elsewhere."""
+        if winsound is not None:
+            try:
+                winsound.MessageBeep(winsound.MB_ICONHAND if severity >= 3
+                                     else winsound.MB_ICONEXCLAMATION)
+                return
+            except Exception:
+                pass
+        self.bell()
+
+    def _add_tooltips(self, widget=None):
+        """Attach hover hints to the main buttons (matched by their text)."""
+        for w in (widget or self).winfo_children():
+            if isinstance(w, ttk.Button):
+                text = str(w.cget("text"))
+                for key, tip in TIPS:
+                    if key in text:
+                        Tooltip(w, tip)
+                        break
+            self._add_tooltips(w)
+
     # =====================================================================
     # UI construction
     # =====================================================================
     def _build_ui(self):
         sb = ttk.Frame(self)
         sb.pack(side="bottom", fill="x")
-        self.status_var = tk.StringVar(value="Ready.  (F1 help | F5 refresh | Ctrl+1..7 tabs)")
+        self.status_var = tk.StringVar(value="Ready.  (F1 help | F5 refresh | Ctrl+1..8 tabs)")
         ttk.Label(sb, textvariable=self.status_var, relief="sunken", anchor="w",
                   padding=4).pack(side="left", fill="x", expand=True)
         self.backend_var = tk.StringVar(value="AI: not loaded")
@@ -472,7 +663,7 @@ class App(tk.Tk):
                   style="Sub.TLabel").pack(anchor="w")
         self.theme_var = tk.StringVar(value=self.theme_name)
         tc = ttk.Combobox(header, textvariable=self.theme_var, values=list(THEMES),
-                          state="readonly", width=13)
+                          state="readonly", width=18)
         tc.pack(side="right", padx=(8, 0))
         tc.bind("<<ComboboxSelected>>", lambda _e: self._apply_theme(self.theme_var.get()))
         ttk.Label(header, text="🎨", style="Header.TLabel").pack(side="right")
@@ -496,6 +687,7 @@ class App(tk.Tk):
                                     ("🗺", "Campus Map", self._tab_map),
                                     ("🧭", "Route Planning", self._tab_route),
                                     ("🗂", "Event History", self._tab_history),
+                                    ("📈", "Analytics", self._tab_analytics),
                                     ("⚙", "Security Rules", self._tab_rules)]:
             frame = ttk.Frame(self.nb, padding=10)
             self.nb.add(frame, text=f"{icon} {name}")
@@ -503,10 +695,14 @@ class App(tk.Tk):
             builder(frame)
         self._tag_trees()
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab_change)
+        self._add_tooltips()
 
     def _on_tab_change(self, _e=None):
-        if self.nb.select() == str(self.tabs["Dashboard"]):
+        cur = self.nb.select()
+        if cur == str(self.tabs["Dashboard"]):
             self._refresh_dashboard()
+        elif cur == str(self.tabs["Analytics"]):
+            self._refresh_analytics()
 
     def _tick(self):
         """Every second: clock + threat-level banner (blinks when critical)."""
@@ -721,6 +917,7 @@ class App(tk.Tk):
         self.live_btn = ttk.Button(bar, text="▶ Start live simulation", style="Good.TButton",
                                    command=self.toggle_live_sim)
         self.live_btn.pack(side="left", padx=3)
+        ttk.Button(bar, text="📄 HTML report", command=self.generate_report).pack(side="left", padx=3)
         ttk.Button(bar, text="Refresh (F5)", command=self.refresh_all).pack(side="right")
         ttk.Button(bar, text="Clear all data", style="Danger.TButton",
                    command=self.clear_all_data).pack(side="right", padx=8)
@@ -1011,7 +1208,8 @@ class App(tk.Tk):
         ttk.Label(top, text="Source:").grid(row=0, column=0, padx=3)
         ttk.Combobox(top, textvariable=self.source_var, values=["Webcam", "Video file"],
                      state="readonly", width=11).grid(row=0, column=1)
-        ttk.Button(top, text="Browse video...", command=self._browse_video).grid(row=0, column=2, padx=4)
+        ttk.Button(top, text="📂 Import video...", style="Accent.TButton",
+                   command=self._browse_video).grid(row=0, column=2, padx=4)
         ttk.Label(top, text="Camera location:").grid(row=0, column=3, padx=3)
         self.cam_loc_var = tk.StringVar(value="Computer Lab")
         ttk.Combobox(top, textvariable=self.cam_loc_var, values=self.graph.locations(),
@@ -1019,6 +1217,10 @@ class App(tk.Tk):
         ttk.Label(top, text="Simulated time (HH:MM, empty = now):").grid(row=0, column=5, padx=3)
         self.sim_time_var = tk.StringVar(value="")
         ttk.Entry(top, textvariable=self.sim_time_var, width=7).grid(row=0, column=6)
+        self.video_info_var = tk.StringVar(
+            value="No video imported yet - click “Import video...” (or choose Webcam as the source).")
+        ttk.Label(top, textvariable=self.video_info_var, style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=7, sticky="w", padx=3, pady=(6, 0))
 
         sett = ttk.Frame(f)
         sett.pack(fill="x", pady=(8, 0))
@@ -1088,14 +1290,41 @@ class App(tk.Tk):
         c.create_text(6, 4, anchor="nw", fill=P["pmuted"], font=("Segoe UI", 8),
                       text=f"max {max(data)}  now {data[-1]}")
 
+    def _show_frame(self, bgr):
+        """Display one BGR frame in the video preview area."""
+        img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        img.thumbnail((max(self.video_label.winfo_width(), 320),
+                       max(self.video_label.winfo_height(), 240)))
+        self._photo = ImageTk.PhotoImage(img)
+        self.video_label.configure(image=self._photo, text="")
+
     def _browse_video(self):
         path = filedialog.askopenfilename(
             title="Select sample CCTV video",
             filetypes=[("Video files", "*.mp4 *.avi *.mov *.mkv"), ("All files", "*.*")])
-        if path:
-            self.video_path = path
-            self.source_var.set("Video file")
-            self.status_var.set(f"Selected video: {path}")
+        if not path:
+            return
+        self.video_path = path
+        self.source_var.set("Video file")
+        self.status_var.set(f"Selected video: {path}")
+        name = os.path.basename(path)
+        cap = cv2.VideoCapture(path)
+        try:
+            if cap.isOpened():
+                fps = cap.get(cv2.CAP_PROP_FPS) or 0
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                ok, frame = cap.read()
+                dur = f"{total / fps:.0f}s" if fps and total else "?"
+                self.video_info_var.set(f"📁 {name}   •   {w}x{h}   •   {fps:.0f} fps   •   {dur}"
+                                        "   •   press ▶ Start")
+                if ok and self.cap is None:
+                    self._show_frame(frame)             # preview of the first frame
+            else:
+                self.video_info_var.set(f"📁 {name}   (could not read a preview - it may still play)")
+        finally:
+            cap.release()
 
     def _now(self) -> datetime:
         text = self.sim_time_var.get().strip()
@@ -1113,7 +1342,7 @@ class App(tk.Tk):
             source = 0
         else:
             if not self.video_path:
-                messagebox.showinfo("No video", "Please click 'Browse video...' first.")
+                messagebox.showinfo("No video", "Please click 'Import video...' first.")
                 return
             source = self.video_path
         cap = cv2.VideoCapture(source)
@@ -1236,11 +1465,7 @@ class App(tk.Tk):
             cv2.rectangle(shown, (2, 2), (w - 3, h - 3), (0, 0, 255), 8)
         self._last_shown = shown
 
-        img = Image.fromarray(cv2.cvtColor(shown, cv2.COLOR_BGR2RGB))
-        img.thumbnail((max(self.video_label.winfo_width(), 320),
-                       max(self.video_label.winfo_height(), 240)))
-        self._photo = ImageTk.PhotoImage(img)
-        self.video_label.configure(image=self._photo, text="")
+        self._show_frame(shown)
         if self.frame_idx % 2 == 0:
             self._draw_spark()
         self._after_id = self.after(15, self._video_step)
@@ -1271,7 +1496,7 @@ class App(tk.Tk):
         self.history.append(alert)
         self._flash_until = _time.time() + 1.5
         if self.sound_var.get():
-            self.bell()
+            self._alert_sound(alert.severity)
         if self.toast_var.get():
             self._toast(alert.description, alert.severity_name)
         self.status_var.set(f"ALERT [{alert.severity_name}]: {alert.description}")
@@ -1345,18 +1570,38 @@ class App(tk.Tk):
                  f"🔴 High {c.get('High', 0)}   🟠 Medium {c.get('Medium', 0)}   🟢 Low {c.get('Low', 0)}")
 
     def _show_detail(self, tree):
+        """Details window: coloured header, key/value grid and quick actions."""
         sel = tree.selection()
         if not sel:
             return
+        data = dict(zip(tree["columns"], tree.item(sel[0])["values"]))
+        sev = str(data.get("severity") or data.get("priority") or "")
+        color = SEV_COLORS.get(sev, P["accent"])
         win = tk.Toplevel(self)
         win.title("Event details")
         win.configure(bg=P["bg"])
-        win.geometry("520x300")
-        t = self._make_text(win, wrap="word")
-        t.pack(fill="both", expand=True, padx=10, pady=10)
-        for c, v in zip(tree["columns"], tree.item(sel[0])["values"]):
-            t.insert("end", f"{c.replace('_', ' ').title():<14}: {v}\n")
-        t.configure(state="disabled")
+        win.geometry("560x400")
+        win.transient(self)
+        head = tk.Frame(win, bg=color)
+        head.pack(fill="x")
+        tk.Label(head, text=f"{'⚠  ' + sev.upper() + '  •  ' if sev else ''}{data.get('location', 'Event')}",
+                 bg=color, fg="#ffffff", font=("Segoe UI", 13, "bold"), anchor="w",
+                 padx=16, pady=12).pack(fill="x")
+        body = tk.Frame(win, bg=P["panel"], highlightthickness=1, highlightbackground=P["edge"])
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+        for i, (c, v) in enumerate(data.items()):
+            tk.Label(body, text=c.replace("_", " ").title(), bg=P["panel"], fg=P["pmuted"],
+                     font=("Segoe UI", 9, "bold"), anchor="w", width=14).grid(
+                row=i, column=0, sticky="nw", padx=10, pady=4)
+            tk.Label(body, text=str(v), bg=P["panel"], fg=P["pfg"], font=("Segoe UI", 10),
+                     anchor="w", justify="left", wraplength=380).grid(row=i, column=1, sticky="w", pady=4)
+        btns = ttk.Frame(win)
+        btns.pack(fill="x", padx=12, pady=(0, 12))
+        ttk.Button(btns, text="Close", command=win.destroy).pack(side="right")
+        if data.get("location"):
+            ttk.Button(btns, text="Route here", style="Accent.TButton",
+                       command=lambda: (win.destroy(), self._route_to(str(data["location"])))
+                       ).pack(side="right", padx=6)
 
     def review_next(self):
         mode = self.alert_mode.get()
@@ -1391,6 +1636,14 @@ class App(tk.Tk):
         self.status_var.set(f"{len(pending)} alerts marked as reviewed.")
         self.refresh_all()
 
+    def _route_to(self, target):
+        """Plan the A* route from the security office to `target` and show it."""
+        self.route_start.set(SECURITY_BASE)
+        self.route_end.set(target)
+        self.route_algo.set("A*")
+        self.nb.select(self.tabs["Route Planning"])
+        self.find_route()
+
     def route_to_alert(self):
         sel = self.alert_tree.selection()
         if sel:
@@ -1401,11 +1654,7 @@ class App(tk.Tk):
                 messagebox.showinfo("Alerts", "No pending alerts.")
                 return
             target = pending[0].location
-        self.route_start.set(SECURITY_BASE)
-        self.route_end.set(target)
-        self.route_algo.set("A*")
-        self.nb.select(self.tabs["Route Planning"])
-        self.find_route()
+        self._route_to(target)
 
     def patrol_route(self):
         """Greedy nearest-neighbour patrol: visit every pending-alert location starting from base."""
@@ -1497,31 +1746,49 @@ class App(tk.Tk):
 
     # ---- Route Planning --------------------------------------------------
     def _route_click(self, name, button):
+        # Map clicks can change the starting point only; the destination
+        # always follows the camera location selected in Video Monitoring.
         if button == 1:
             self.route_start.set(name)
-            self.status_var.set(f"Route FROM set to {name} (right-click a node to set TO).")
-        else:
-            self.route_end.set(name)
-            self.find_route()
+            self.status_var.set(f"Route FROM set to {name}.")
 
     def _tab_route(self, f):
         top = ttk.Frame(f)
         top.pack(fill="x")
         locs = self.graph.locations()
+
         self.route_start = tk.StringVar(value=SECURITY_BASE)
-        self.route_end = tk.StringVar(value="Physics Lab")
+        self.route_end = tk.StringVar(value=self.cam_loc_var.get())
         self.route_algo = tk.StringVar(value="A*")
-        for text, var, vals in [("From:", self.route_start, locs), ("To:", self.route_end, locs),
-                                ("Algorithm:", self.route_algo, ["A*", "BFS"])]:
-            ttk.Label(top, text=text).pack(side="left", padx=3)
-            ttk.Combobox(top, textvariable=var, values=vals, state="readonly",
-                         width=16).pack(side="left")
-        ttk.Button(top, text="⇄ Swap", command=self._swap_route).pack(side="left", padx=(8, 0))
+
+        # Keep the route destination synchronized with the selected camera.
+        self.cam_loc_var.trace_add(
+            "write", lambda *_: self.route_end.set(self.cam_loc_var.get())
+        )
+
+        ttk.Label(top, text="From:").pack(side="left", padx=3)
+        ttk.Combobox(top, textvariable=self.route_start, values=locs,
+                     state="readonly", width=16).pack(side="left")
+
+        ttk.Label(top, text="To:").pack(side="left", padx=3)
+        ttk.Label(top, textvariable=self.route_end, width=18,
+                  style="Result.TLabel").pack(side="left", padx=(0, 8))
+
+        ttk.Label(top, text="Algorithm:").pack(side="left", padx=3)
+        ttk.Combobox(top, textvariable=self.route_algo, values=["A*"],
+                     state="readonly", width=6).pack(side="left")
+
         ttk.Button(top, text="Find route", style="Accent.TButton",
                    command=self.find_route).pack(side="left", padx=8)
         ttk.Button(top, text="Copy route", command=self._copy_route).pack(side="left")
-        ttk.Label(f, text="Tip: on the map, LEFT-click a node to set FROM and RIGHT-click to set TO.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+
+        ttk.Label(
+            f,
+            text="Destination is automatically linked to the camera location selected in Video Monitoring. "
+                 "Click a map node to change the starting location.",
+            style="Muted.TLabel", wraplength=900, justify="left"
+        ).pack(anchor="w", pady=(4, 0))
+
         body = ttk.Frame(f)
         body.pack(fill="both", expand=True, pady=6)
         self.route_canvas = MapCanvas(body, self.graph, info_fn=self._node_info,
@@ -1529,11 +1796,6 @@ class App(tk.Tk):
         self.route_canvas.pack(side="left", padx=4)
         self.route_text = self._make_text(body, width=40, wrap="word")
         self.route_text.pack(side="left", fill="both", expand=True, padx=8)
-
-    def _swap_route(self):
-        s, e = self.route_start.get(), self.route_end.get()
-        self.route_start.set(e)
-        self.route_end.set(s)
 
     def _copy_route(self):
         txt = self.route_text.get("1.0", "end").strip()
@@ -1546,21 +1808,20 @@ class App(tk.Tk):
         s, e = self.route_start.get(), self.route_end.get()
         if not s or not e:
             return
-        res_a, res_b = self.graph.astar(s, e), self.graph.bfs_path(s, e)
-        chosen = res_a if self.route_algo.get() == "A*" else res_b
+
+        result = self.graph.astar(s, e)
         t = self.route_text
         t.delete("1.0", "end")
-        for r in (chosen, res_b if chosen is res_a else res_a):
-            tag = "SELECTED" if r is chosen else "for comparison"
-            t.insert("end", f"[{r.algorithm}] ({tag})\n")
-            if r.found:
-                t.insert("end", "Route: " + " -> ".join(r.path) + "\n"
-                         f"Stops: {len(r.path) - 1}   Distance: {r.cost}\n"
-                         f"Nodes explored: {len(r.explored)}\n\n")
-            else:
-                t.insert("end", "No route found.\n\n")
-        t.insert("end", "A* minimises DISTANCE; BFS minimises the NUMBER OF STOPS.")
-        self._draw_maps(path=chosen.path, explored=chosen.explored)
+        t.insert("end", "[A* ROUTE]\n\n")
+
+        if result.found:
+            t.insert("end", "Route: " + " -> ".join(result.path) + "\n"
+                     f"Stops: {len(result.path) - 1}   Distance: {result.cost}\n"
+                     f"Nodes explored: {len(result.explored)}\n")
+            self._draw_maps(path=result.path, explored=result.explored)
+        else:
+            t.insert("end", f"No route found from {s} to {e}.\n")
+            self._draw_maps(explored=result.explored)
 
     # ---- Event History ---------------------------------------------------
     def _tab_history(self, f):
@@ -1667,6 +1928,275 @@ class App(tk.Tk):
                 w.writerow(self.hist_tree["columns"])
                 w.writerows(rows)
             self.status_var.set(f"Exported {len(rows)} events to {path}")
+
+    # ---- Analytics -------------------------------------------------------
+    def _tab_analytics(self, f):
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Label(top, text="Range:").pack(side="left")
+        self.an_range = tk.StringVar(value="All time")
+        cb = ttk.Combobox(top, textvariable=self.an_range, state="readonly", width=14,
+                          values=["All time", "Last 30 days", "Last 7 days", "Today"])
+        cb.pack(side="left", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self._refresh_analytics())
+        ttk.Button(top, text="💾 Save chart as image", command=self.save_analytics_png).pack(side="right")
+        ttk.Button(top, text="📄 HTML report", style="Accent.TButton",
+                   command=self.generate_report).pack(side="right", padx=6)
+
+        cards = ttk.Frame(f)
+        cards.pack(fill="x", pady=8)
+        for key, icon, title, ck in [("k_avg", "👥", "AVG PEOPLE / EVENT", "accent2"),
+                                     ("k_peak", "📈", "PEAK DAY", "warn"),
+                                     ("k_rate", "✅", "REVIEW RATE", "good"),
+                                     ("k_cat", "🏷", "TOP CATEGORY", "accent")]:
+            self._stat_card(cards, key, icon, title, ck)
+
+        self.fig_an = Figure(figsize=(9, 5), dpi=100)
+        self.canvas_an = FigureCanvasTkAgg(self.fig_an, master=f)
+        self.canvas_an.get_tk_widget().pack(fill="both", expand=True)
+
+    def _analytics_events(self):
+        events = self.db.get_events()
+        days = {"Today": 0, "Last 7 days": 6, "Last 30 days": 29}.get(self.an_range.get())
+        if days is not None:
+            cutoff = datetime.combine(date.today() - timedelta(days=days), dtime(0, 0))
+            events = [a for a in events if a.timestamp >= cutoff]
+        return events
+
+    def _refresh_analytics(self):
+        ev = self._analytics_events()
+        fig = self.fig_an
+        fig.clear()
+        fig.patch.set_facecolor(P["panel"])
+        if not ev:
+            for k in ("k_avg", "k_peak", "k_rate", "k_cat"):
+                self._set_card(k, "-")
+            ax = fig.add_subplot(111)
+            ax.text(0.5, 0.5, "No events in this range", ha="center", va="center",
+                    fontsize=14, color=P["pfg"])
+            ax.axis("off")
+            self.canvas_an.draw()
+            return
+        n = len(ev)
+        per_day = Counter(a.timestamp.date() for a in ev)
+        peak_day, peak_n = per_day.most_common(1)[0]
+        cats = Counter((a.category or "unknown") for a in ev)
+        self._set_card("k_avg", f"{sum(a.person_count for a in ev) / n:.1f}")
+        self._set_card("k_peak", f"{peak_day:%a %d %b} ({peak_n})")
+        self._set_card("k_rate", f"{sum(1 for a in ev if a.status == 'reviewed') / n:.0%}")
+        self._set_card("k_cat", cats.most_common(1)[0][0])
+
+        # 1) weekday x hour heat-map
+        ax1 = fig.add_subplot(221)
+        mat = [[0] * 24 for _ in range(7)]
+        for a in ev:
+            mat[a.timestamp.weekday()][a.timestamp.hour] += 1
+        cmap = LinearSegmentedColormap.from_list("heat", [P["panel"], P["accent"], P["bad"]])
+        ax1.imshow(mat, aspect="auto", cmap=cmap)
+        ax1.set_yticks(range(7))
+        ax1.set_yticklabels(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        ax1.set_xticks(range(0, 24, 3))
+        ax1.set_title("When do events happen? (weekday x hour)")
+        self._style_ax(ax1)
+        ax1.grid(False)
+
+        # 2) categories
+        ax2 = fig.add_subplot(222)
+        items = cats.most_common(6)[::-1]
+        ax2.barh([k for k, _ in items], [v for _, v in items], color=P["accent2"], height=0.6)
+        ax2.set_title("Event categories")
+        self._style_ax(ax2)
+
+        # 3) severity per location (stacked)
+        ax3 = fig.add_subplot(223)
+        loc_count = Counter(a.location for a in ev)
+        locs = [k for k, _ in loc_count.most_common(6)]
+        sev_rank = {a.severity_name: a.severity for a in ev}
+        bottom = [0] * len(locs)
+        for name in sorted(sev_rank, key=sev_rank.get):
+            vals = [sum(1 for a in ev if a.location == loc and a.severity_name == name) for loc in locs]
+            ax3.bar(range(len(locs)), vals, bottom=bottom, label=name,
+                    color=SEV_COLORS.get(name, P["muted"]), width=0.6)
+            bottom = [b + v for b, v in zip(bottom, vals)]
+        ax3.set_xticks(range(len(locs)))
+        ax3.set_xticklabels([loc[:11] for loc in locs], rotation=20, ha="right")
+        ax3.set_title("Severity by location")
+        self._style_ax(ax3)
+        leg = ax3.legend(fontsize=8, facecolor=P["panel"], edgecolor=P["edge"])
+        for txt in leg.get_texts():
+            txt.set_color(P["pfg"])
+
+        # 4) cumulative events over the last 14 days
+        ax4 = fig.add_subplot(224)
+        days = [date.today() - timedelta(days=i) for i in range(13, -1, -1)]
+        run, cum = 0, []
+        for d in days:
+            run += per_day.get(d, 0)
+            cum.append(run)
+        ax4.plot(range(14), cum, color=P["accent"], linewidth=2, marker="o", markersize=3)
+        ax4.fill_between(range(14), cum, color=P["accent"], alpha=0.25)
+        ax4.set_xticks(range(0, 14, 2))
+        ax4.set_xticklabels([days[i].strftime("%d %b") for i in range(0, 14, 2)])
+        ax4.set_title("Cumulative events (14 days)")
+        self._style_ax(ax4)
+        try:
+            fig.tight_layout()
+        except Exception:
+            pass
+        self.canvas_an.draw()
+
+    def save_analytics_png(self):
+        path = filedialog.asksaveasfilename(
+            defaultextension=".png", initialfile=f"analytics_{datetime.now():%Y%m%d_%H%M}.png",
+            filetypes=[("PNG image", "*.png")])
+        if path:
+            self._refresh_analytics()
+            self.fig_an.savefig(path, dpi=150, facecolor=self.fig_an.get_facecolor())
+            self.status_var.set(f"Chart saved: {path}")
+
+    # ---- HTML report -------------------------------------------------------
+    @staticmethod
+    def _fig_png(fig):
+        """Render a matplotlib figure to a base64 PNG string (for embedding in HTML)."""
+        FigureCanvasAgg(fig)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=110, bbox_inches="tight")
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def generate_report(self):
+        """Create a self-contained HTML report (KPIs, charts, tables) and open it in the browser."""
+        events = self.db.get_events()
+        if not events:
+            messagebox.showinfo("Report", "No events yet. Use 'Generate demo data' or run a "
+                                          "detection first.")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".html", initialfile=f"security_report_{datetime.now():%Y%m%d_%H%M}.html",
+            filetypes=[("HTML report", "*.html")])
+        if not path:
+            return
+        try:
+            page = self._build_report(events)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(page)
+        except Exception as exc:
+            messagebox.showerror("Report", f"Could not create the report:\n{exc}")
+            return
+        self.status_var.set(f"Report saved: {path}")
+        try:
+            webbrowser.open(Path(path).resolve().as_uri())
+        except Exception:
+            pass
+
+    def _build_report(self, events):
+        esc = html.escape
+        n = len(events)
+        today = date.today()
+        loc_count = Counter(a.location for a in events)
+        sev_count = Counter(a.severity_name for a in events)
+        hours = Counter(a.timestamp.hour for a in events)
+        per_day = Counter(a.timestamp.date() for a in events)
+        pending = self.manager.pending_priority()
+        reviewed = sum(1 for a in events if a.status == "reviewed")
+
+        # ---- charts (white background so they print well)
+        charts = []
+        fig = Figure(figsize=(5.4, 3.4), facecolor="white")
+        ax = fig.add_subplot(111)
+        items = sorted(loc_count.items(), key=lambda kv: kv[1])[-8:]
+        ax.barh([k for k, _ in items], [v for _, v in items], color=P["accent"])
+        ax.set_title("Events by location", loc="left", fontweight="bold")
+        charts.append(self._fig_png(fig))
+
+        fig = Figure(figsize=(5.4, 3.4), facecolor="white")
+        ax = fig.add_subplot(111)
+        ax.bar(range(24), [hours.get(h, 0) for h in range(24)], color=P["accent2"])
+        ax.set_title("Events by hour of day", loc="left", fontweight="bold")
+        charts.append(self._fig_png(fig))
+
+        fig = Figure(figsize=(5.4, 3.4), facecolor="white")
+        ax = fig.add_subplot(111)
+        ax.pie(list(sev_count.values()), labels=list(sev_count), autopct="%1.0f%%",
+               colors=[SEV_COLORS.get(k, "#94a3b8") for k in sev_count],
+               wedgeprops=dict(width=0.45, edgecolor="white"))
+        ax.set_title("Severity split", fontweight="bold")
+        charts.append(self._fig_png(fig))
+
+        fig = Figure(figsize=(5.4, 3.4), facecolor="white")
+        ax = fig.add_subplot(111)
+        days = [today - timedelta(days=i) for i in range(6, -1, -1)]
+        vals = [per_day.get(d, 0) for d in days]
+        ax.plot(range(7), vals, marker="o", color=P["accent"], linewidth=2)
+        ax.fill_between(range(7), vals, color=P["accent"], alpha=0.2)
+        ax.set_xticks(range(7))
+        ax.set_xticklabels([d.strftime("%a") for d in days])
+        ax.set_title("Last 7 days", loc="left", fontweight="bold")
+        charts.append(self._fig_png(fig))
+
+        # ---- html pieces
+        kpis = [("Total events", n), ("Pending alerts", len(pending)),
+                ("High severity", sum(1 for a in events if a.severity >= 3)),
+                ("Reviewed", f"{reviewed / n:.0%}"),
+                ("Avg people / event", f"{sum(a.person_count for a in events) / n:.1f}"),
+                ("Hotspot", loc_count.most_common(1)[0][0])]
+        kpi_html = "".join(f"<div class='kpi'><div class='kl'>{esc(str(k))}</div>"
+                           f"<div class='kv'>{esc(str(v))}</div></div>" for k, v in kpis)
+        chart_html = "".join(f"<div class='chart'><img src='data:image/png;base64,{b}'></div>"
+                             for b in charts)
+
+        def table(headers, rows):
+            head = "".join(f"<th>{esc(h)}</th>" for h in headers)
+            body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+            return f"<table><tr>{head}</tr>{body}</table>"
+
+        def sev_badge(name):
+            return (f"<span class='badge' style='background:{SEV_COLORS.get(name, '#64748b')}'>"
+                    f"{esc(name)}</span>")
+
+        pend_rows = [(esc(a.location), sev_badge(a.severity_name), f"{a.timestamp:%Y-%m-%d %H:%M}",
+                      esc(a.description)) for a in pending[:15]]
+        recent_rows = [(f"{a.timestamp:%Y-%m-%d %H:%M}", esc(a.location), sev_badge(a.severity_name),
+                        a.person_count, esc(a.category or "-"), esc(a.status), esc(a.description))
+                       for a in events[:20]]
+        rule_rows = [(esc(r.location), f"{r.allowed_from:%H:%M} - {r.allowed_to:%H:%M}",
+                      esc(SEVERITY_NAMES[r.severity]), "yes" if r.enabled else "no")
+                     for r in self._rules_cache.values()]
+
+        css = ("body{font-family:'Segoe UI',Arial,sans-serif;background:#eef2f7;margin:0;color:#0f172a}"
+               ".wrap{max-width:1040px;margin:auto;padding:28px}"
+               ".hero{color:#fff;border-radius:18px;padding:28px 32px;margin-bottom:22px}"
+               ".hero h1{margin:0 0 6px;font-size:28px}.hero p{margin:0;opacity:.9}"
+               ".kpis{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:22px}"
+               ".kpi{flex:1;min-width:150px;background:#fff;border-radius:14px;padding:16px 18px;"
+               "box-shadow:0 2px 10px rgba(15,23,42,.08)}"
+               ".kl{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.5px}"
+               ".kv{font-size:24px;font-weight:700;margin-top:4px}"
+               ".charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:22px}"
+               ".chart{background:#fff;border-radius:14px;padding:12px;box-shadow:0 2px 10px rgba(15,23,42,.08)}"
+               ".chart img{width:100%}"
+               "h2{margin:26px 0 10px}"
+               "table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;"
+               "box-shadow:0 2px 10px rgba(15,23,42,.08);font-size:14px}"
+               "th{background:#0f172a;color:#fff;text-align:left;padding:10px 12px}"
+               "td{padding:9px 12px;border-bottom:1px solid #e2e8f0}"
+               ".badge{color:#fff;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600}"
+               ".foot{color:#64748b;font-size:12px;margin-top:26px;text-align:center}"
+               "@media(max-width:760px){.charts{grid-template-columns:1fr}}")
+        hero = (f"<div class='hero' style='background:linear-gradient(120deg,{P['accent']},{P['accent2']})'>"
+                f"<h1>AI Smart Campus Security - Report</h1>"
+                f"<p>Generated {datetime.now():%A, %d %B %Y at %H:%M}  |  {n} recorded events</p></div>")
+        pend_html = (table(["Location", "Severity", "Time", "Description"], pend_rows)
+                     if pend_rows else "<p>No pending alerts - all clear.</p>")
+        return ("<!doctype html><html><head><meta charset='utf-8'>"
+                "<title>Campus Security Report</title><style>" + css + "</style></head><body><div class='wrap'>"
+                + hero + f"<div class='kpis'>{kpi_html}</div><div class='charts'>{chart_html}</div>"
+                + "<h2>Pending alerts (by priority)</h2>" + pend_html
+                + "<h2>Most recent events</h2>"
+                + table(["Time", "Location", "Severity", "People", "Category", "Status", "Description"],
+                        recent_rows)
+                + "<h2>Security rules</h2>"
+                + table(["Location", "Allowed window", "Severity", "Enabled"], rule_rows)
+                + "<div class='foot'>AI Smart Campus Security System</div></div></body></html>")
 
     # ---- Security Rules --------------------------------------------------
     def _tab_rules(self, f):
@@ -1788,6 +2318,8 @@ class App(tk.Tk):
         self._refresh_alerts()
         self._refresh_history()
         self._draw_maps()
+        if self.nb.select() == str(self.tabs["Analytics"]):
+            self._refresh_analytics()
 
     def _on_close(self):
         self.live_sim = False
@@ -1798,3 +2330,9 @@ class App(tk.Tk):
 
 def run(db_path: str = "campus_security.db"):
     App(db_path).mainloop()
+
+
+if __name__ == "__main__":
+    run()
+
+    # -python gui.py
