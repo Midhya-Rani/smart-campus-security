@@ -1,10 +1,10 @@
 import unittest
 from datetime import datetime, time
 
-from campus.classifier import EventClassifier, SKLEARN_AVAILABLE
-from campus.database import Database
-from campus.models import Alert
-from campus.rules import Rule, RuleEngine, parse_time
+from classifier import EventClassifier, SKLEARN_AVAILABLE
+from database import Database
+from models import Alert
+from rules import Rule, RuleEngine, parse_time
 
 
 def at(h, m=0):
