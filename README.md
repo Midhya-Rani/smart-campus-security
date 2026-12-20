@@ -27,6 +27,7 @@ Video / webcam  ->  YOLO person detection  ->  Rule engine (location + time)
 5. **Storage** - alerts and rules are saved in SQLite, so nothing is lost after a restart.
 6. **Response** - the guard reviews alerts and can plan the shortest route to the alert location.
 
+
 ---
 
 ## Features
@@ -40,6 +41,14 @@ Video / webcam  ->  YOLO person detection  ->  Rule engine (location + time)
 | Route Planning | Shortest route with A* (distance) and BFS (fewest stops) |
 | Event History | All events with search and filters; export to CSV |
 | Security Rules | Add, edit and delete the allowed time window of each location |
+
+<img width="1364" height="681" alt="image" src="https://github.com/user-attachments/assets/9c6ea620-7ade-4a22-972a-4b1d8d1f0886" />
+<img width="1362" height="689" alt="image" src="https://github.com/user-attachments/assets/9e51bc93-6330-4782-872d-b261d27f5a24" />
+<img width="1354" height="680" alt="image" src="https://github.com/user-attachments/assets/042cebb0-b7fc-4388-af38-0de3279b60d1" />
+<img width="1362" height="678" alt="image" src="https://github.com/user-attachments/assets/2bbfd3f9-dff1-4c99-949f-202749d57027" />
+<img width="1362" height="688" alt="image" src="https://github.com/user-attachments/assets/9363cae6-004f-4783-9977-ba8168818a7c" />
+
+
 
 ---
 
