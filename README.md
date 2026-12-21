@@ -1,4 +1,4 @@
-# AI Smart Campus Security System
+# ArgusEye-AI Smart Campus Security System
 
 A university prototype that watches campus camera footage, detects people with AI,
 checks whether they are allowed in that place at that time, and raises alerts for a
